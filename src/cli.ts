@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Command } from "commander";
+import { BroadcastServer } from "./server.js";
 
 const program = new Command();
 
@@ -13,8 +14,32 @@ program
   .description("start the broadcast server")
   .option("-p, --port <number>", " port to listen on", "8080")
   .option("-H, --host <host>", "host to bind", "127.0.0.1")
-  .action((options: { port: string; host: string }) => {
-    console.log(`[start] would listen on ${options.host}:${options.port}`);
+  .action(async (options: { port: string; host: string }) => {
+    const port = Number(options.port);
+
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      console.error("[start] Invalid port. Use a number between 1 and 65535.");
+      process.exitCode = 1;
+      return;
+    }
+
+    const server = new BroadcastServer({
+      host: options.host,
+      port,
+    });
+
+    try {
+      await server.start();
+
+      console.log(`[start] Server listening on ${options.host}:${port}`);
+    } catch (error) {
+      console.error(
+        "[start] Failed to start server:",
+        error instanceof Error ? error.message : error,
+      );
+
+      process.exitCode = 1;
+    }
   });
 
 program

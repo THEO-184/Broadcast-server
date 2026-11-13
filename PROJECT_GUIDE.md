@@ -12,7 +12,7 @@ I am a **beginner**. Ignore anything saying I am intermediate.
 6. **NO checkpoint questions.** Ask only if you truly need information.
 7. If I paste an error, explain it in one or two plain sentences, then give the fix. My saved files sometimes differ from the ones you gave (truncated paste, renamed method); when an error points at a file, ask me to paste that one file instead of guessing.
 8. **After every step, end with git commit commands** (Conventional Commits: `feat:`, `fix:`, `chore:`), after that step's tests. Check `git status --short` shows no `node_modules`, `dist` or `.env`.
-9. On "handoff", regenerate this README as a downloadable file. **Keep it under 300 lines**: no full file contents, only paths, purposes and key decisions (the code lives in the repo).
+9. On "handoff", regenerate this README as a downloadable file (an actual file, not chat text). **Keep it under 300 lines**: no full file contents, only paths, purposes and key decisions (the code lives in the repo).
 10. Keep replies short. Don't repeat earlier material or switch plans mid-way.
 11. Don't guess about library versions or APIs. Search the current docs first and say when something is unverified. Never ask for my passwords or secrets.
 12. PowerShell: use `curl.exe`, not `curl`. Real-time features need two or more terminals open at once: say clearly which terminal runs what ("Terminal A: server", "Terminal B: client 1", "Terminal C: client 2").
@@ -24,11 +24,11 @@ I am a **beginner**. Ignore anything saying I am intermediate.
 
 - **Windows, PowerShell**, VS Code, Node 24.x. No Docker. No database is needed for this project.
 - Port in use: `npx kill-port 8080` (pick the port in use).
-- Git is already set up on my machine; use a new repo for this project.
+- Git is set up; this project is its own repo (`git init -b main`, folder `broadcast-server`).
 
 ## Project goal (roadmap.sh "Broadcast Server")
 
-Build a CLI app that either starts a server or connects to it as a client. When a client sends a message, the server broadcasts it to all connected clients. The point is to understand WebSockets and real-time communication (chat apps, live scoreboards).
+Build a CLI app that either starts a server or connects to it as a client. When a client sends a message, the server broadcasts it to all connected clients. The point is to understand WebSockets and real-time communication.
 
 Required commands:
 
@@ -44,47 +44,50 @@ Required behaviour:
 5. Test by connecting several clients and sending messages.
    Suggested extensions: authentication, message history.
 
-## Stack (suggested defaults; the first reply states them and I can override)
+## Stack (confirmed in Step 1)
 
-- **TypeScript + Node 24, ESM** (relative imports need `.js` suffixes), `tsx` for running in development.
-- **`ws`** for the WebSocket server and client (the Node WebSocket server is not built in). **`commander`** for the CLI. **`zod`** for validating messages and options. **vitest** for tests in the last step.
+- **TypeScript + Node 24, ESM** (`"type": "module"`, `module`/`moduleResolution: NodeNext`, so relative imports need `.js` suffixes), `tsx` for dev.
+- **`ws`** (server and client; docs show `import WebSocket, { WebSocketServer } from 'ws'`; types in `@types/ws`), **`commander`** (`import { Command } from 'commander'`), **`zod`**. **vitest** is installed in Step 8, not yet.
+- Decision: `ws` on the client too, not Node's global `WebSocket` (one API both sides, ping/pong, `maxPayload` control).
+- Exact installed versions were not pinned or verified by Claude; check with `npm ls` if a version question arises.
 - No NestJS: plain Node keeps the WebSocket concepts visible.
-- Search the current docs for `ws`, `commander` and `@types/ws` before installing (versions, ESM usage, and whether Node's built-in global `WebSocket` client is worth using instead of `ws` on the client side).
-- Executable: a `bin` entry named `broadcast-server` in `package.json`, made available locally with `npm link` (verify the current npm behaviour first).
 
-## Suggested layout (adjust as we go)
+## Current layout (Step 1 done)
 
 ```
 broadcast-server/
-  package.json        (type: module, bin: broadcast-server, scripts)
-  tsconfig.json
+  package.json        (type: module, bin: broadcast-server -> dist/cli.js, scripts dev/build/start, engines node >=22)
+  tsconfig.json       (ES2022, NodeNext, strict, noUncheckedIndexedAccess, outDir dist, rootDir src)
+  .gitignore          (node_modules/, dist/, .env)
   src/
-    cli.ts            (entry: commander, `start` and `connect` commands)
-    config.ts         (defaults + option validation: host, port, name, url)
-    protocol.ts       (message types, zod schemas, encode/decode helpers)
-    server.ts         (BroadcastServer class: clients set, broadcast, heartbeat, shutdown)
-    client.ts         (ChatClient class: connect, send, reconnect, readline)
-    logger.ts         (small leveled logger)
-  test/               (vitest, real sockets on a random port)
+    cli.ts            (shebang; commander program; `start` -p/--port '8080' -H/--host '127.0.0.1'; `connect` -u/--url 'ws://127.0.0.1:8080' -n/--name 'anonymous'; both only print what they would do)
 ```
+
+Planned for later steps: `config.ts`, `protocol.ts`, `server.ts` (BroadcastServer class), `client.ts` (ChatClient class), `logger.ts`, `test/`.
 
 ## Roadmap
 
-| Step | Focus                                                                                                                                                          | Status            |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| 1    | Project setup: TS ESM, git, CLI skeleton with `start`/`connect` stubs, `npm link`                                                                              | TODO (start here) |
-| 2    | Server core: WebSocket server, client set, broadcast to all, remove on close, per-socket error handling                                                        | TODO              |
-| 3    | Client: `connect` command, readline input, print incoming, clean exit codes                                                                                    | TODO              |
-| 4    | Protocol and robustness: JSON envelope, zod validation, names, join/leave notices, max payload, heartbeat (ping/pong) to drop dead clients, backpressure check | TODO              |
-| 5    | Shutdown and resilience: SIGINT/SIGTERM, close frames, drain, client reconnect with exponential backoff + jitter                                               | TODO              |
-| 6    | CLI options and config: `--port`, `--host`, `--name`, `--url`, env defaults, helpful errors                                                                    | TODO              |
-| 7    | Extensions (pick): message history for new joiners, token authentication, rooms, rate limiting per client                                                      | TODO              |
-| 8    | Quality: vitest integration tests with real sockets, README for the project, lint                                                                              | TODO              |
+| Step | Focus                                                                                                                                     | Status                                                                         |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| 1    | Project setup: TS ESM, git, CLI skeleton with `start`/`connect` stubs, `npm link`                                                         | **DONE** (committed: `chore: set up TypeScript ESM project with CLI skeleton`) |
+| 2    | Server core: WebSocket server, client set, broadcast to all, remove on close, per-socket error handling                                   | **TODO (start here)**                                                          |
+| 3    | Client: `connect` command, readline input, print incoming, clean exit codes                                                               | TODO                                                                           |
+| 4    | Protocol and robustness: JSON envelope, zod validation, names, join/leave notices, max payload, heartbeat (ping/pong), backpressure check | TODO                                                                           |
+| 5    | Shutdown and resilience: SIGINT/SIGTERM, close frames, drain, client reconnect with exponential backoff + jitter                          | TODO                                                                           |
+| 6    | CLI options and config: `--port`, `--host`, `--name`, `--url`, env defaults, helpful errors                                               | TODO                                                                           |
+| 7    | Extensions (pick): message history for new joiners, token authentication, rooms, rate limiting per client                                 | TODO                                                                           |
+| 8    | Quality: vitest integration tests with real sockets, project README, lint                                                                 | TODO                                                                           |
+
+## Lessons from Step 1 (workflow facts)
+
+- `bin` points to **compiled** `dist/cli.js`, so run `npm run build` after any source change before testing the linked `broadcast-server` command. For quick tests use `npx tsx src/cli.ts <command>` or `npm run dev -- <command>`.
+- Windows `npm link` creates a `broadcast-server.cmd` shim that needs `#!/usr/bin/env node` as the first line of `dist/cli.js`. If the command opens the file in an editor instead of running, check `Get-Content dist\cli.js -TotalCount 1`, then `npm run build` and `npm link` again (safe to repeat).
+- `npm link` and `npm run build` are idempotent; `mkdir` on an existing folder fails.
 
 ## Design decisions to start with (change only with a reason)
 
 - Broadcast goes to **all connected clients, including the sender**, with a `from` field, so every client sees the same server-ordered timeline; the client may style its own messages differently.
-- Messages are **JSON text frames** with a typed envelope (for example `{ type: "message" | "join" | "leave" | "error", from, text, ts }`), validated with zod on receive on both sides. Never trust client input; cap size with `maxPayload`; ignore or reject malformed frames without crashing.
+- Messages are **JSON text frames** with a typed envelope (for example `{ type: "message" | "join" | "leave" | "error", from, text, ts }`), validated with zod on receive on both sides. Never trust client input; cap size with `maxPayload`; ignore or reject malformed frames without crashing. (Step 2 may start with plain text frames and move to JSON in Step 4.)
 - The server owns a `Set` of live sockets; remove on `close` and on `error`; never throw out of an event handler (an uncaught exception kills every client).
 - Check `readyState === OPEN` before sending; be aware of slow consumers (`bufferedAmount`) and decide a policy (skip, or terminate past a threshold).
 - Heartbeat: server pings on an interval, terminates sockets that missed the last pong (half-open connections are common).
@@ -107,7 +110,11 @@ broadcast-server/
 - Race conditions and guarded or atomic updates, idempotency, handling external services with timeouts and error mapping.
 - Git with Conventional Commits; PowerShell testing habits (expiring tokens, each command on its own line).
 
-## Gotchas carried over from my last project
+## Concepts already taught in this project (don't repeat)
+
+- ESM + NodeNext (`.js` import suffixes), `bin` + shebang + `npm link`, Commander subcommands/options (values arrive as strings), `tsx` (run TS directly) vs `tsc` (emit `dist/`).
+
+## Gotchas carried over
 
 - Saved files sometimes arrive truncated or altered: if TypeScript says a member is missing, ask me for the whole file.
 - Prisma-style silent failures taught me to read the server terminal for the real error: always tell me where errors will appear (which terminal).
@@ -115,6 +122,6 @@ broadcast-server/
 
 ## Next action for the new session
 
-1. Greet me briefly and say I'm at **Step 1, part 1 (project setup)**. State the stack defaults above in two lines and proceed unless I object; search the current docs for `ws`, `commander`, `@types/ws` and the `bin`/`npm link` workflow first.
-2. Give one substantial first step: create the folder and repo, `npm init`, TypeScript ESM config, install dependencies, `.gitignore`, scripts (`dev`, `build`, `start`), `src/cli.ts` with `start` and `connect` commands that only print what they would do, `bin` entry, and the commands to run `broadcast-server start --help` (via `npm link` or `npx tsx`), with expected output.
-3. End with the Key concepts block (rule 13) and the commit commands (rule 8), then wait for me.
+1. Greet me briefly and say I'm at **Step 2, part 1 (server core)**. Search the current `ws` docs first (`WebSocketServer` options, `connection`/`message`/`close`/`error` events, `wss.clients`, `readyState`, `isBinary` handling in `message`) and say what is unverified.
+2. Give one substantial step: `src/server.ts` with a `BroadcastServer` class (own `Set` of sockets; `start()` returns a promise that resolves once listening; broadcast to all OPEN clients including sender; remove on `close` and `error`; per-socket `error` handler; no throwing from handlers; log connect/disconnect with client count), wire the `start` command in `src/cli.ts` to it (port/host from the existing options, converted to a number with a basic check), and a temporary way to test with two or more clients before the real client exists (for example a one-line Node script using `ws`, or `npx wscat`-style alternative: verify availability first). State which terminal runs what (Terminal A: server, B and C: clients) and note which tests are not idempotent.
+3. End with the Key concepts block (rule 13) and commit commands (rule 8), then wait for me. Give the "How it all fits together" walkthrough (rule 14) only after the whole of Step 2 is finished and tested.
