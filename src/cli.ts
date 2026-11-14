@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Command } from "commander";
+import { ChatClient } from "./client.js";
 import { BroadcastServer } from "./server.js";
 
 const program = new Command();
@@ -47,10 +48,36 @@ program
   .description("Connect to a broadcast server as a client")
   .option("-u, --url <url>", "server url", "ws://127.0.0.1:8080")
   .option("-n, --name <name>", "display name", "anonymous")
-  .action((options: { name: string; url: string }) => {
-    console.log(
-      `[connect] would connect to ${options.url} as "${options.name}"`,
-    );
+  .action(async (options: { name: string; url: string }) => {
+    const name = options.name.trim();
+    if (name === "") {
+      console.error("[connect] Name must not be empty.");
+      process.exitCode = 1;
+      return;
+    }
+
+    let parsed: URL;
+
+    try {
+      parsed = new URL(options.url);
+    } catch {
+      console.error(`[connect] Invalid URL: ${options.url}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+      console.error("[connect] URL must start with ws:// or wss://");
+      process.exitCode = 1;
+      return;
+    }
+
+    const client = new ChatClient({
+      name: options.name,
+      url: options.url,
+    });
+
+    process.exitCode = await client.run();
   });
 
 program.parse();
