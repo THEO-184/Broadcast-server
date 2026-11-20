@@ -47,12 +47,13 @@ Required behaviour:
 ## Stack (confirmed)
 
 - **TypeScript + Node 24, ESM** (`"type": "module"`, `module`/`moduleResolution: NodeNext`, so relative imports need `.js` suffixes), `tsx` for dev.
-- **`ws`** (server and client; `import WebSocket, { WebSocketServer, type RawData } from 'ws'`; types in `@types/ws`), **`commander`**, **`zod`** (installed, not yet used). **vitest** is installed in Step 8, not yet.
+- **`ws`** (server and client; `import WebSocket, { WebSocketServer } from 'ws'`; types in `@types/ws`), **`commander`**, **`zod`** (in use since Step 4). **vitest** is installed in Step 8, not yet.
+- zod API used is the subset common to v3 and v4: `z.strictObject`, `z.literal`, `z.discriminatedUnion`, `.safeParse`, `z.infer`. Check the installed version with `npm ls zod` if a type error appears.
 - Decision: `ws` on the client too, not Node's global `WebSocket` (one API both sides, ping/pong, `maxPayload` control).
-- Exact installed versions were not pinned or verified by Claude; check with `npm ls` if a version question arises.
+- Exact installed versions were not pinned or verified by Claude.
 - No NestJS: plain Node keeps the WebSocket concepts visible.
 
-## Current layout (Steps 1 to 3 done)
+## Current layout (Steps 1 to 3 done, Step 4 part 1 done)
 
 ```
 broadcast-server/
@@ -65,67 +66,86 @@ broadcast-server/
                          creates BroadcastServer, awaits start(), prints "[start] Server listening on host:port",
                          on failure prints "[start] Failed to start server: <msg>", process.exitCode = 1;
                        `connect` -u/--url 'ws://127.0.0.1:8080' -n/--name 'anonymous': trims name (non-empty check),
-                         validates URL with new URL() and ws:/wss: protocol check, creates ChatClient,
+                         validates URL with new URL() and ws:/wss: check, creates ChatClient,
                          process.exitCode = await client.run(); errors print "[connect] ..." and exit code 1)
+    protocol.ts       (MAX_PAYLOAD_BYTES = 16 KiB, MAX_TEXT_LENGTH = 2000;
+                       clientMessageSchema: strictObject { type: "message", text: trimmed string 1..2000 };
+                       serverEnvelopeSchema: discriminatedUnion on `type`: "message" { from, text, ts:int } | "error" { message };
+                       types ClientMessage, ServerEnvelope, DecodeResult<T> = { ok:true, value } | { ok:false, reason };
+                       decodeWith(schema, data, isBinary) never throws: binary -> "Binary frames are not supported.",
+                         bad JSON -> "Frame is not valid JSON.", schema failure -> "Message does not match the protocol."
+                         (zod details are not sent to the peer);
+                       exports decodeClientMessage, decodeServerEnvelope, encode (JSON.stringify); rawDataToString is private here)
     server.ts         (exports class BroadcastServer({ host, port });
-                       private clients: Set<WebSocket>; start(): Promise<void> rejects if already running,
-                         resolves on 'listening', rejects on startup 'error' (e.g. EADDRINUSE), logs later server errors;
-                       on 'connection': add to set, log "[server] Client connected. Total clients: N";
-                         socket 'message' -> broadcast(data, isBinary); 'close' and 'error' -> delete from set + log;
-                       private broadcast(data, isBinary): sends to every client with readyState OPEN, including the sender,
-                         forwards the raw frame unchanged with the same binary flag, send callback + try/catch log failures;
-                       no stop()/close() yet, no heartbeat, no maxPayload, no zod, no names)
-    client.ts         (exports class ChatClient({ url, name }); run(): Promise<number> resolves with exit code, never rejects,
-                         single use; flags opened / closingByUser / settled; finish() guarded by settled;
-                       readline interface is created only after 'open' (prompt "> "); line -> trim, ignore empty,
-                         check OPEN, send `${name}: ${text}` (TEMPORARY name prefix, remove in Step 4 when a real `from` exists);
-                       'message' -> binary frames ignored with a notice, text via rawDataToString(RawData) -> print();
-                       print() clears the current line, logs, then rl.prompt(true) so typed input is preserved;
+                       clients: Map<WebSocket, ClientInfo { name }> (was a Set); guestCounter; start(): Promise<void>
+                         (rejects if already running, resolves on 'listening', rejects on startup 'error', logs later errors);
+                       WebSocketServer created with maxPayload = MAX_PAYLOAD_BYTES (oversize -> ws closes with 1009);
+                       on 'connection': name = `guest-N`, add to map, log "[server] guest-N connected. Total clients: K";
+                         'message' (wrapped in try/catch): decode -> on failure sendEnvelope(socket, { type:"error", message })
+                           to the sender only and keep the connection; on success broadcast { type:"message", from:name, text, ts: Date.now() };
+                         'close' and 'error': delete from map + log (name captured in the closure);
+                       private sendEnvelope / broadcast (encode once, loop over clients.keys()) / send (OPEN check, callback + try/catch);
+                       broadcast goes to everyone including the sender;
+                       no stop()/close() yet, no heartbeat, no backpressure policy, no real names)
+    client.ts         (exports class ChatClient({ url, name }); run(): Promise<number> resolves with exit code, never rejects, single use;
+                         flags opened / closingByUser / settled; finish() guarded by settled;
+                       readline created after 'open' (prompt "> "); line -> trim, ignore empty, reject text longer than
+                         MAX_TEXT_LENGTH locally, check OPEN, send encode({ type:"message", text });
+                       'message' -> decodeServerEnvelope; invalid -> "[client] Ignored invalid frame from server: <reason>";
+                         message -> print(`${from}: ${text}`); error -> print(`[server error] ${message}`);
+                       print() clears the current line, logs, then rl.prompt(true);
                        rl 'SIGINT' and 'close' -> closeByUser(): socket.close(1000) + 2 s terminate() fallback;
                        'error' before open -> "[client] Could not connect to <url>: <msg>", exit 1; after open -> logged only;
-                       'close': before open exit 1; by user "[client] Disconnected." exit 0;
-                         otherwise "[client] Server closed the connection (code N)." exit 1)
+                       'close': before open exit 1; by user "[client] Disconnected." exit 0; otherwise
+                         "[client] Server closed the connection (code N)." exit 1;
+                       `name` is stored but NOT sent to the server yet (used in part 2); the connected log no longer prints it)
 ```
 
-Planned for later steps: `config.ts`, `protocol.ts`, `logger.ts`, `test/`.
+Planned for later steps: `config.ts`, `logger.ts`, `test/`.
 
 ## Roadmap
 
-| Step | Focus                                                                                                                                     | Status                                                                        |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| 1    | Project setup: TS ESM, git, CLI skeleton with `start`/`connect` stubs, `npm link`                                                         | **DONE**                                                                      |
-| 2    | Server core: WebSocket server, client set, broadcast to all, remove on close, per-socket error handling                                   | **DONE**                                                                      |
-| 3    | Client: `connect` command, readline input, print incoming, clean exit codes                                                               | **DONE** (commit: `feat: add chat client with readline input and exit codes`) |
-| 4    | Protocol and robustness: JSON envelope, zod validation, names, join/leave notices, max payload, heartbeat (ping/pong), backpressure check | **TODO (start here, continue later)**                                         |
-| 5    | Shutdown and resilience: SIGINT/SIGTERM, close frames, drain, client reconnect with exponential backoff + jitter                          | TODO                                                                          |
-| 6    | CLI options and config: `--port`, `--host`, `--name`, `--url`, env defaults, helpful errors                                               | TODO                                                                          |
-| 7    | Extensions (pick): message history for new joiners, token authentication, rooms, rate limiting per client                                 | TODO                                                                          |
-| 8    | Quality: vitest integration tests with real sockets, project README, lint                                                                 | TODO                                                                          |
+| Step | Focus                                                                                                            | Status                                           |
+| ---- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| 1    | Project setup: TS ESM, git, CLI skeleton with `start`/`connect` stubs, `npm link`                                | **DONE**                                         |
+| 2    | Server core: WebSocket server, client set, broadcast to all, remove on close, per-socket error handling          | **DONE**                                         |
+| 3    | Client: `connect` command, readline input, print incoming, clean exit codes                                      | **DONE**                                         |
+| 4    | Protocol and robustness (in parts, see below)                                                                    | **IN PROGRESS: part 1 DONE, parts 2 and 3 TODO** |
+| 5    | Shutdown and resilience: SIGINT/SIGTERM, close frames, drain, client reconnect with exponential backoff + jitter | TODO                                             |
+| 6    | CLI options and config: `--port`, `--host`, `--name`, `--url`, env defaults, helpful errors                      | TODO                                             |
+| 7    | Extensions (pick): message history for new joiners, token authentication, rooms, rate limiting per client        | TODO                                             |
+| 8    | Quality: vitest integration tests with real sockets, project README, lint                                        | TODO                                             |
+
+Step 4 parts:
+
+- **Part 1 DONE** (commit: `feat: add JSON protocol with zod validation and payload limit`): JSON envelope, zod validation both sides, error envelopes to the sender, `maxPayload` 16 KiB, temporary server-assigned names `guest-N`, `Map` of clients, client prints `from`, temporary `name:` prefix removed. All tests passed (normal messages, garbage frames, binary frame, oversized frame -> close 1009, client-side length check).
+- **Part 2 TODO (start here):** real names and join/leave notices.
+- **Part 3 TODO:** heartbeat (ping/pong, drop dead clients) and a `bufferedAmount` backpressure policy.
+- After the whole of Step 4 is tested: "How it all fits together" walkthrough (rule 14) and the final commit commands.
 
 ## Known loose ends (not bugs; scheduled)
 
-- Server forwards **raw frames** (text or binary) unchanged; Step 4 replaces this with a validated JSON envelope and rejects binary/garbage. The client currently ignores binary frames.
-- The client prefixes sent text with `name: ` locally; Step 4 replaces it with an envelope `from` field set by the server.
-- No `maxPayload`, heartbeat, backpressure policy or server shutdown yet (Steps 4 and 5). Ctrl+C on the server currently just kills the process (clients see close code 1006 and exit 1).
-- A server-side socket `error` handler removes the client from the set but does not call `terminate()`; revisit in Step 4/5.
+- `--name` is accepted by the client but unused until part 2; all users show as `guest-N`.
+- No join/leave notices yet (part 2), no heartbeat or backpressure (part 3), no server shutdown (Step 5). Ctrl+C on the server just kills the process (clients see close code 1006 and exit 1).
+- A server-side socket `error` handler removes the client from the map but does not call `terminate()`; revisit in part 3 / Step 5.
 - `.version('1.0.0')` in `cli.ts` differs from `package.json` version `0.1.0`; fix in Step 6.
-- Client treats any server-initiated close as exit code 1 and does not reconnect (reconnect is Step 5).
-- Unverified-from-docs, confirmed by tests only: readline `SIGINT`/`prompt(true)`/`clearLine`/`cursorTo` behaviour, ECONNREFUSED message wording.
+- Client treats any server-initiated close as exit code 1 and does not reconnect (Step 5).
+- Not verified from docs, only by tests: exact server-side `error` event wording/order on an oversized frame; readline `SIGINT`/`prompt(true)` behaviour.
 
 ## Lessons (workflow facts)
 
 - `bin` points to **compiled** `dist/cli.js`, so run `npm run build` after any source change before testing the linked `broadcast-server` command. For quick tests use `npx tsx src/cli.ts <command>` or `npm run dev -- <command>`.
 - Windows `npm link` creates a `broadcast-server.cmd` shim that needs `#!/usr/bin/env node` as the first line of `dist/cli.js`. If the command opens the file in an editor instead of running, check `Get-Content dist\cli.js -TotalCount 1`, then `npm run build` and `npm link` again (safe to repeat).
 - `npm link` and `npm run build` are idempotent; `mkdir` on an existing folder fails.
-- Server errors and logs appear in the terminal that runs `start` (Terminal A). Client messages appear in each client terminal.
-- Test layout used so far: Terminal A server, B client `ana`, C client `bob`; check exit codes with `$LASTEXITCODE` right after the command ends.
+- Server errors and logs appear in Terminal A (the terminal running `start`). Client messages appear in each client terminal.
+- Test layout: Terminal A server, B and C clients, Terminal D for one-line Node scripts using `ws` (`node -e "const WebSocket=require('ws'); ..."`, run in the project folder) to send garbage, binary or oversized frames. Check exit codes with `$LASTEXITCODE` right after the command ends. Each new connection increments the `guest-N` number, so those tests are not idempotent in output.
 
 ## Design decisions to start with (change only with a reason)
 
 - Broadcast goes to **all connected clients, including the sender**, with a `from` field, so every client sees the same server-ordered timeline; the client may style its own messages differently.
-- Messages are **JSON text frames** with a typed envelope (for example `{ type: "message" | "join" | "leave" | "error", from, text, ts }`), validated with zod on receive on both sides (introduced in Step 4). Never trust client input; cap size with `maxPayload`; ignore or reject malformed frames without crashing.
-- The server owns a `Set` of live sockets; remove on `close` and on `error`; never throw out of an event handler (an uncaught exception kills every client).
-- Check `readyState === OPEN` before sending; be aware of slow consumers (`bufferedAmount`) and decide a policy (skip, or terminate past a threshold).
+- Messages are **JSON text frames** with a typed envelope. Implemented types: `message` and `error`. To add in part 2: `join` and `leave` (server to client). Validated with zod on receive on both sides. Never trust client input; cap size with `maxPayload`; reject malformed frames without crashing (done in part 1).
+- The server owns the live sockets (now a `Map` with per-client info); remove on `close` and on `error`; never throw out of an event handler (an uncaught exception kills every client).
+- Check `readyState === OPEN` before sending; be aware of slow consumers (`bufferedAmount`) and decide a policy (skip, or terminate past a threshold) in part 3.
 - Heartbeat: server pings on an interval, terminates sockets that missed the last pong (half-open connections are common).
 - Shutdown: stop accepting connections, send close code 1001 to clients, wait briefly, then exit; exit codes are meaningful (0 clean, non-zero on error).
 - Configuration goes through one validated `config.ts` (flags, then env, then defaults).
@@ -149,8 +169,9 @@ Planned for later steps: `config.ts`, `protocol.ts`, `logger.ts`, `test/`.
 ## Concepts already taught in this project (don't repeat)
 
 - ESM + NodeNext (`.js` import suffixes), `bin` + shebang + `npm link`, Commander subcommands/options (values arrive as strings), `tsx` vs `tsc`.
-- `WebSocketServer` (`host`/`port`), `connection`/`message`/`close`/`error` events, the client `Set`, `readyState === OPEN` check, forwarding `RawData` with the `binary` flag, start-up promise (resolve on `listening`, reject on startup `error`), `process.exitCode` for failure.
-- Client side: single-result promise with a guarded `finish()`, `opened` flag (same `error` event means different things before and after `open`), close handshake (`close(1000)` + terminate fallback), close code 1006 (no close frame), readline line handling and redrawing the prompt around incoming output, exit codes via `process.exitCode = await ...`.
+- `WebSocketServer` (`host`/`port`), `connection`/`message`/`close`/`error` events, `readyState === OPEN` check, start-up promise (resolve on `listening`, reject on startup `error`), `process.exitCode` for failure.
+- Client side: single-result promise with a guarded `finish()`, `opened` flag, close handshake (`close(1000)` + terminate fallback), close code 1006 (no close frame), readline line handling and redrawing the prompt, exit codes via `process.exitCode = await ...`.
+- Protocol: zod discriminated union and narrowing on `type`, result type instead of exceptions (`DecodeResult`), `maxPayload` at the transport (close 1009) vs the smaller application limit, `Map` instead of `Set` for per-client data, capturing the name in the connection closure.
 
 ## Gotchas carried over
 
@@ -160,6 +181,6 @@ Planned for later steps: `config.ts`, `protocol.ts`, `logger.ts`, `test/`.
 
 ## Next action for the new session
 
-1. Greet me briefly and say I'm at **Step 4, part 1 (protocol and robustness)**. Search the current docs first and say what is unverified: `ws` `WebSocketServer` option `maxPayload` and the close code it uses for oversized frames (expect 1009), `ping`/`pong` events and `ws.ping()`/`terminate()`, `bufferedAmount`, and zod's current API for object schemas, `z.enum`/`z.literal` discriminated unions and `safeParse` (check the installed version with `npm ls zod` first; zod 4 differs from 3 in places).
-2. Plan Step 4 in parts (give only part 1 first, then stop): **part 1** `src/protocol.ts` (zod schemas for client-to-server and server-to-client messages, `encode`/`decode` helpers using `safeParse`, never throwing) and server-side validation in `server.ts` (reject binary and malformed frames with an `error` envelope or close code, `maxPayload`, assign the `from` name, ts set by the server); update `client.ts` to send `{ type: "message", text }`, validate incoming envelopes, print `from`, and remove the temporary `name:` prefix; **part 2** join/leave notices (name sent on connect, e.g. in the URL query or a first `hello` message; decide and state the trade-off), **part 3** heartbeat with ping/pong and dropping dead clients, and a `bufferedAmount` backpressure policy.
-3. Each part: complete files for everything changed, tests with Terminals A/B/C and exact expected output (include a garbage-frame test using a one-line Node script with `ws`, and an oversized-frame test), Key concepts block (rule 13), and after the whole step is tested the "How it all fits together" walkthrough (rule 14) and commit commands (rule 8). Then wait for me.
+1. Greet me briefly and say I'm at **Step 4, part 2 (names and join/leave notices)**. Search the current docs first and say what is unverified: `ws` handling of the upgrade request (`wss.on('connection', (socket, request))`, `request.url`, `request.headers`), and, if choosing a handshake approach, `verifyClient`/`handleProtocols` only if needed (prefer not to use deprecated options; check). Check `npm ls zod` if schema changes cause type errors.
+2. Decide and state in two lines the trade-off between sending the name (a) as a URL query parameter at connect time (validated during the connection event, one source of truth, no unauthenticated state, name visible in logs and URLs) and (b) as a first `hello` message after connect (more flexible, but the server must handle a "not yet named" state and ordering). Recommendation to start from: (a) query parameter, built by the client with `URL`/`searchParams` so an existing query in `--url` is preserved.
+3. Give one substantial part: in `protocol.ts` add a name schema (trimmed, 1..24 chars, allowed characters, shared constant) and `join`/`leave` envelopes (`{ type, name, ts }`); in `server.ts` read and validate the name from `request.url`, fall back to `guest-N` or reject the connection with a close code and reason (state the choice), prevent duplicate names (state the policy), broadcast `join` to others on connect and `leave` on close (only if the socket had joined); in `client.ts` send the name in the connection URL, print join/leave notices, and show the assigned name on connect (so the unused `name` field finally becomes used); `cli.ts` only if it must change. Complete files for everything changed. Tests with Terminals A/B/C and exact expected output (including duplicate name, invalid name, Ctrl+C in a client gives the others a leave notice), a Key concepts block (rule 13), then STOP. Part 3 (heartbeat and backpressure) comes after I confirm part 2 passes.

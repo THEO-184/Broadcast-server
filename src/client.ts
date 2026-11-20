@@ -1,5 +1,6 @@
 import * as readline from "node:readline";
 import WebSocket, { type RawData } from "ws";
+import { MAX_TEXT_LENGTH, decodeServerEnvelope, encode } from "./protocol.js";
 
 interface ChatClientOptions {
   url: string;
@@ -20,6 +21,7 @@ function rawDataToString(data: RawData): string {
 
 export class ChatClient {
   private readonly url: string;
+  // Not sent to the server yet; used from part 2 (join/leave notices).
   private readonly name: string;
 
   constructor(options: ChatClientOptions) {
@@ -97,12 +99,19 @@ export class ChatClient {
             return;
           }
 
+          if (text.length > MAX_TEXT_LENGTH) {
+            print(
+              `[client] Message too long (${text.length} characters, max ${MAX_TEXT_LENGTH}).`,
+            );
+            return;
+          }
+
           if (socket.readyState !== WebSocket.OPEN) {
             print("[client] Not connected; message not sent.");
             return;
           }
 
-          socket.send(`${this.name}: ${text}`, (error) => {
+          socket.send(encode({ type: "message", text }), (error) => {
             if (error) {
               print(`[client] Send failed: ${error.message}`);
             }
@@ -119,11 +128,23 @@ export class ChatClient {
       });
 
       socket.on("message", (data, isBinary) => {
-        if (isBinary) {
-          print("[client] Ignored a binary frame.");
+        const decoded = decodeServerEnvelope(data, isBinary);
+
+        if (!decoded.ok) {
+          print(
+            `[client] Ignored invalid frame from server: ${decoded.reason}`,
+          );
           return;
         }
-        print(rawDataToString(data));
+
+        const envelope = decoded.value;
+
+        if (envelope.type === "message") {
+          print(`${envelope.from}: ${envelope.text}`);
+          return;
+        }
+
+        print(`[server error] ${envelope.message}`);
       });
 
       socket.on("error", (error) => {
