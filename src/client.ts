@@ -1,28 +1,16 @@
 import * as readline from "node:readline";
-import WebSocket, { type RawData } from "ws";
+import WebSocket from "ws";
 import { MAX_TEXT_LENGTH, decodeServerEnvelope, encode } from "./protocol.js";
 
 interface ChatClientOptions {
   url: string;
-  name: string;
-}
-
-function rawDataToString(data: RawData): string {
-  if (Buffer.isBuffer(data)) {
-    return data.toString("utf8");
-  }
-
-  if (Array.isArray(data)) {
-    return Buffer.concat(data).toString("utf8");
-  }
-
-  return Buffer.from(data).toString("utf8");
+  // Omit to let the server assign a guest name.
+  name?: string | undefined;
 }
 
 export class ChatClient {
   private readonly url: string;
-  // Not sent to the server yet; used from part 2 (join/leave notices).
-  private readonly name: string;
+  private readonly name: string | undefined;
 
   constructor(options: ChatClientOptions) {
     this.url = options.url;
@@ -30,11 +18,17 @@ export class ChatClient {
   }
 
   // Runs one session. Resolves with the process exit code and never rejects.
-  // Single use: create a new ChatCl
-
+  // Single use: create a new ChatClient for another session.
   run(): Promise<number> {
     return new Promise((resolve) => {
-      const socket = new WebSocket(this.url);
+      // The name travels in the handshake URL; an existing query is preserved.
+      const target = new URL(this.url);
+
+      if (this.name !== undefined) {
+        target.searchParams.set("name", this.name);
+      }
+
+      const socket = new WebSocket(target.toString());
 
       let rl: readline.Interface | undefined;
       let opened = false;
@@ -42,8 +36,11 @@ export class ChatClient {
       let settled = false;
       let forceTimer: ReturnType<typeof setTimeout> | undefined;
 
-      function finish(code: number) {
-        if (settled) return;
+      const finish = (code: number) => {
+        if (settled) {
+          return;
+        }
+
         settled = true;
 
         if (forceTimer) {
@@ -52,19 +49,20 @@ export class ChatClient {
 
         rl?.close();
         resolve(code);
-      }
+      };
 
-      // Print without corrupting a line the user is typing.-
-      function print(text: string) {
+      // Print without corrupting a line the user is typing.
+      const print = (text: string) => {
         if (rl) {
           readline.clearLine(process.stdout, 0);
           readline.cursorTo(process.stdout, 0);
         }
+
         console.log(text);
         rl?.prompt(true);
-      }
+      };
 
-      function closeByUser() {
+      const closeByUser = () => {
         if (closingByUser || settled) {
           return;
         }
@@ -72,19 +70,18 @@ export class ChatClient {
         closingByUser = true;
 
         if (socket.readyState === WebSocket.OPEN) {
-          socket.close(100);
+          socket.close(1000);
         }
 
         // If the server never answers the close frame, drop the connection.
-
         forceTimer = setTimeout(() => {
           socket.terminate();
         }, 2000);
-      }
+      };
 
       socket.on("open", () => {
         opened = true;
-        console.log(`[client] Connected to ${this.url} as ${this.name}`);
+        console.log(`[client] Connected to ${this.url}`);
 
         rl = readline.createInterface({
           input: process.stdin,
@@ -94,6 +91,7 @@ export class ChatClient {
 
         rl.on("line", (line) => {
           const text = line.trim();
+
           if (text === "") {
             rl?.prompt();
             return;
@@ -139,12 +137,25 @@ export class ChatClient {
 
         const envelope = decoded.value;
 
-        if (envelope.type === "message") {
-          print(`${envelope.from}: ${envelope.text}`);
-          return;
+        switch (envelope.type) {
+          case "message":
+            print(`${envelope.from}: ${envelope.text}`);
+            break;
+          case "join":
+            print(`* ${envelope.name} joined`);
+            break;
+          case "leave":
+            print(`* ${envelope.name} left`);
+            break;
+          case "welcome":
+            print(
+              `* You are ${envelope.name}. Online: ${envelope.users.join(", ")}`,
+            );
+            break;
+          case "error":
+            print(`[server error] ${envelope.message}`);
+            break;
         }
-
-        print(`[server error] ${envelope.message}`);
       });
 
       socket.on("error", (error) => {
@@ -159,7 +170,7 @@ export class ChatClient {
         console.error(`[client] Connection error: ${error.message}`);
       });
 
-      socket.on("close", (code) => {
+      socket.on("close", (code, reason) => {
         if (!opened) {
           finish(1);
           return;
@@ -171,7 +182,12 @@ export class ChatClient {
           return;
         }
 
-        console.log(`[client] Server closed the connection (code ${code}).`);
+        const detail = reason.toString("utf8");
+        const suffix = detail === "" ? "" : `: ${detail}`;
+
+        console.log(
+          `[client] Server closed the connection (code ${code}${suffix}).`,
+        );
         finish(1);
       });
     });

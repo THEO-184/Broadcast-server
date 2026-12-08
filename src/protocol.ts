@@ -4,6 +4,15 @@ import { z } from "zod";
 // Frames larger than this are rejected by ws itself (close code 1009).
 export const MAX_PAYLOAD_BYTES = 16 * 1024;
 export const MAX_TEXT_LENGTH = 2000;
+export const MAX_NAME_LENGTH = 24;
+export const NAME_RULES = `Name must be 1-${MAX_NAME_LENGTH} characters: letters, digits, _ or -.`;
+
+export const nameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_NAME_LENGTH)
+  .regex(/^[A-Za-z0-9_-]+$/);
 
 // Client -> server
 export const clientMessageSchema = z.strictObject({
@@ -24,9 +33,31 @@ const serverErrorSchema = z.strictObject({
   message: z.string(),
 });
 
+// Sent only to the client that just joined.
+const serverWelcomeSchema = z.strictObject({
+  type: z.literal("welcome"),
+  name: z.string(),
+  users: z.array(z.string()),
+});
+
+const serverJoinSchema = z.strictObject({
+  type: z.literal("join"),
+  name: z.string(),
+  ts: z.number().int(),
+});
+
+const serverLeaveSchema = z.strictObject({
+  type: z.literal("leave"),
+  name: z.string(),
+  ts: z.number().int(),
+});
+
 export const serverEnvelopeSchema = z.discriminatedUnion("type", [
   serverMessageSchema,
   serverErrorSchema,
+  serverWelcomeSchema,
+  serverJoinSchema,
+  serverLeaveSchema,
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
